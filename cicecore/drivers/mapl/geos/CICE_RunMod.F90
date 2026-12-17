@@ -42,9 +42,10 @@
 !         Philip W. Jones, LANL
 !         William H. Lipscomb, LANL
 
-      subroutine CICE_Run
+      subroutine CICE_Run(ndtthermpdt)
 
       use ice_calendar, only: istep, istep1, dt, calendar, advance_timestep
+      use ice_domain, only: halo_info, nblocks
       use ice_forcing, only: get_forcing_atmo, get_forcing_ocn, &
           get_wave_spec
       use ice_forcing_bgc, only: get_forcing_bgc, get_atm_bgc, &
@@ -52,6 +53,13 @@
       use ice_flux, only: init_flux_atm, init_flux_ocn
       use ice_timers, only: ice_timer_start, ice_timer_stop, &
           timer_couple, timer_step
+
+      integer (kind=int_kind), intent(in) :: &
+         ndtthermpdt
+
+      integer (kind=int_kind) :: &
+         iblk
+
       logical (kind=log_kind) :: &
           tr_iso, tr_aero, tr_zaero, skl_bgc, z_tracers, wave_spec, tr_fsd
       character(len=*), parameter :: subname = '(CICE_Run)'
@@ -82,6 +90,17 @@
       call advance_timestep()  ! advance timestep and update calendar data
 
       !if (z_tracers) call get_atm_bgc                   ! biogeochemistry
+      !$OMP PARALLEL DO PRIVATE(iblk)
+      do iblk = 1, nblocks
+          call coupling_hist(iblk)
+      enddo
+
+      if (ndtthermpdt > 1) then
+         ! if thermo callback dt is not the same as cice dt,
+         ! we need to average the flux fields, but not the state or fields
+         ! integrated over time.
+         call average_flux(ndtthermpdt)
+      endif
 
       !call init_flux_atm  ! Initialize atmosphere fluxes sent to coupler
       !call init_flux_ocn  ! initialize ocean fluxes sent to coupler
@@ -645,6 +664,7 @@
           fswthru_vdr, fswthru_vdf, fswthru_idr, fswthru_idf, &
           fswthru_uvrdr, fswthru_uvrdf, fswthru_pardr, fswthru_pardf, &
           swvdr, swidr, swvdf, swidf, Tf, Tair, Qa, strairxT, strairyT, &
+          meltb,                         &
           fsens, flat, fswabs, flwout, evap, Tref, Qref, &
           scale_fluxes, frzmlt_init, frzmlt, Uref, wind
       use ice_flux_bgc, only: faero_ocn, fiso_ocn, Qref_iso, fiso_evap, &
@@ -723,6 +743,173 @@
             alvdr(i,j,iblk) = c0
             alidr(i,j,iblk) = c0
             
+         enddo
+         enddo
+
+         this_block = get_block(blocks_ice(iblk),iblk)
+         ilo = this_block%ilo
+         ihi = this_block%ihi
+         jlo = this_block%jlo
+         jhi = this_block%jhi
+
+         do n = 1, ncat
+         do j = jlo, jhi
+         do i = ilo, ihi
+            if (aicen_init(i,j,n,iblk) > puny) then
+
+            alvdf(i,j,iblk) = alvdf(i,j,iblk) &
+               + alvdfn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
+            alidf(i,j,iblk) = alidf(i,j,iblk) &
+               + alidfn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
+            alvdr(i,j,iblk) = alvdr(i,j,iblk) &
+               + alvdrn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
+            alidr(i,j,iblk) = alidr(i,j,iblk) &
+               + alidrn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
+
+            endif ! aicen_init > puny
+         enddo
+         enddo
+         enddo
+
+
+      !-----------------------------------------------------------------
+      ! Divide fluxes by ice area
+      !  - the CESM coupler assumes fluxes are per unit ice area
+      !  - also needed for global budget in diagnostics
+      !-----------------------------------------------------------------
+
+         do j = 1, ny_block
+         do i = 1, nx_block
+             if ((tmask(i,j,iblk) .or. opmask(i,j,iblk)) .and. aice_init(i,j,iblk) > c0) then
+               ar                 = c1 / aice_init(i,j,iblk)
+               alvdr   (i,j,iblk) = alvdr   (i,j,iblk) * ar
+               alidr   (i,j,iblk) = alidr   (i,j,iblk) * ar
+               alvdf   (i,j,iblk) = alvdf   (i,j,iblk) * ar
+               alidf   (i,j,iblk) = alidf   (i,j,iblk) * ar
+               fcondtop (i,j,iblk) = fcondtop (i,j,iblk) * ar
+               !if (i >= ilo .and. i <= ihi .and. j >= jlo .and. j <= jhi) then
+                  !if (this_block%i_glob(i) == 190 .and. this_block%j_glob(j) == 441) then
+               !   if (this_block%i_glob(i) == 286 .and. this_block%j_glob(j) == 68) then
+                     !write(*,*) '@ca fsurf,ai:', fsurf(i,j,iblk), aice_init(i,j,iblk)
+               !      write(*,*) '@ca meltb,ai:', meltb(i,j,iblk), aice_init(i,j,iblk)
+               !      write(*,*) '@ca fhocn,ai:', fhocn(i,j,iblk), aice_init(i,j,iblk)
+               !   endif
+               !endif
+               fswthru_uvrdr (i,j,iblk) = fswthru_uvrdr (i,j,iblk) * ar
+               fswthru_uvrdf (i,j,iblk) = fswthru_uvrdf (i,j,iblk) * ar
+               fswthru_pardr (i,j,iblk) = fswthru_pardr (i,j,iblk) * ar
+               fswthru_pardf (i,j,iblk) = fswthru_pardf (i,j,iblk) * ar
+            else
+               alvdr   (i,j,iblk) = c0
+               alidr   (i,j,iblk) = c0
+               alvdf   (i,j,iblk) = c0
+               alidf   (i,j,iblk) = c0
+               fcondtop (i,j,iblk) = c0
+               fswthru_uvrdr (i,j,iblk) = c0
+               fswthru_uvrdf (i,j,iblk) = c0
+               fswthru_pardr (i,j,iblk) = c0
+               fswthru_pardf (i,j,iblk) = c0
+            endif
+
+         enddo
+         enddo
+
+
+         call ice_timer_stop(timer_couple,iblk)   ! atm/ocn coupling
+
+      end subroutine coupling_atm
+
+      subroutine coupling_hist (iblk)
+
+      use ice_arrays_column, only: alvdfn, alidfn, alvdrn, alidrn, &
+          fswthrun_vdr, fswthrun_vdf, fswthrun_idr, fswthrun_idf, &
+          fswthrun_uvrdr, fswthrun_uvrdf, fswthrun_pardr, fswthrun_pardf, &
+          albicen, albsnon, albpndn, apeffn, snowfracn
+      use ice_blocks, only: nx_block, ny_block, get_block, block
+      use ice_domain, only: blocks_ice
+      use ice_calendar, only: dt, nstreams
+      use ice_domain_size, only: ncat
+      use ice_flux, only: alvdf, alidf, alvdr, alidr, albice, albsno, &
+          albpnd, albcnt, apeff_ai, fpond, fresh, l_mpond_fresh, &
+          alvdf_ai, alidf_ai, alvdr_ai, alidr_ai, fhocn_ai, &
+          fresh_ai, fsalt_ai, fsalt, fsurf, fcondtop, &
+          fswthru_ai, fhocn, fswthru, scale_factor, snowfrac, &
+          fswthru_vdr, fswthru_vdf, fswthru_idr, fswthru_idf, &
+          fswthru_uvrdr, fswthru_uvrdf, fswthru_pardr, fswthru_pardf, &
+          swvdr, swidr, swvdf, swidf, Tf, Tair, Qa, strairxT, strairyT, &
+          fsens, flat, fswabs, flwout, evap, Tref, Qref, &
+          scale_fluxes, frzmlt_init, frzmlt, Uref, wind
+      use ice_flux_bgc, only: faero_ocn, fiso_ocn, Qref_iso, fiso_evap, &
+          flux_bio, flux_bio_ai, &
+          fnit, fsil, famm, fdmsp, fdms, fhum, fdust, falgalN, &
+          fdoc, fdic, fdon, ffep, ffed, bgcflux_ice_to_ocn
+      use ice_grid, only: tmask, opmask
+      use ice_state, only: aicen, aice, aicen_init, aice_init
+      use ice_flux, only: flatn_f, fsurfn_f
+      use ice_step_mod, only: ocean_mixed_layer
+      use ice_timers, only: timer_couple, ice_timer_start, ice_timer_stop
+
+      integer (kind=int_kind), intent(in) :: &
+         iblk            ! block index
+
+      ! local variables
+
+      integer (kind=int_kind) :: &
+         ilo,ihi,jlo,jhi, & ! beginning and end of physical domain
+         n           , & ! thickness category index
+         i,j         , & ! horizontal indices
+         k           , & ! tracer index
+         nbtrcr          !
+
+      type (block) :: &
+         this_block         ! block information for current block
+
+      logical (kind=log_kind) :: &
+         skl_bgc     , & !
+         calc_Tsfc       !
+
+      real (kind=dbl_kind) :: &
+         cszn        , & ! counter for history averaging
+         puny        , & !
+         ar          , &
+         stefan_boltzmann, &
+         Tffresh     , &
+         rhofresh    , & !
+         netsw           ! flag for shortwave radiation presence
+
+      character(len=*), parameter :: subname = '(coupling_hist)'
+
+      !-----------------------------------------------------------------
+
+         call icepack_query_parameters(puny_out=puny, rhofresh_out=rhofresh)
+         call icepack_query_parameters(skl_bgc_out=skl_bgc)
+         call icepack_query_tracer_sizes(nbtrcr_out=nbtrcr)
+         call icepack_query_parameters(calc_Tsfc_out=calc_Tsfc)
+         call icepack_query_parameters(stefan_boltzmann_out=stefan_boltzmann, &
+              Tffresh_out=Tffresh)
+         call icepack_warnings_flush(nu_diag)
+         if (icepack_warnings_aborted()) call abort_ice(error_message=subname, &
+            file=__FILE__, line=__LINE__)
+
+      !-----------------------------------------------------------------
+      ! Save current value of frzmlt for diagnostics.
+      ! Update mixed layer with heat and radiation from ice.
+      !-----------------------------------------------------------------
+
+         do j = 1, ny_block
+         do i = 1, nx_block
+            frzmlt_init  (i,j,iblk) = frzmlt(i,j,iblk)
+         enddo
+         enddo
+
+         call ice_timer_start(timer_couple,iblk)   ! atm/ocn coupling
+
+      !-----------------------------------------------------------------
+      ! Aggregate albedos
+      !-----------------------------------------------------------------
+
+         do j = 1, ny_block
+         do i = 1, nx_block
             albice(i,j,iblk) = c0
             albsno(i,j,iblk) = c0
             albpnd(i,j,iblk) = c0
@@ -751,14 +938,6 @@
          do i = ilo, ihi
             if (aicen_init(i,j,n,iblk) > puny) then
 
-            alvdf(i,j,iblk) = alvdf(i,j,iblk) &
-               + alvdfn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
-            alidf(i,j,iblk) = alidf(i,j,iblk) &
-               + alidfn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
-            alvdr(i,j,iblk) = alvdr(i,j,iblk) &
-               + alvdrn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
-            alidr(i,j,iblk) = alidr(i,j,iblk) &
-               + alidrn(i,j,n,iblk)*aicen_init(i,j,n,iblk)
 
             netsw = swvdr(i,j,iblk) + swidr(i,j,iblk) &
                   + swvdf(i,j,iblk) + swidf(i,j,iblk)
@@ -815,14 +994,24 @@
 
          do j = 1, ny_block
          do i = 1, nx_block
-             if ((tmask(i,j,iblk) .or. opmask(i,j,iblk)) .and. aice_init(i,j,iblk) > c0) then
+
+             if ((tmask(i,j,iblk) .or. opmask(i,j,iblk)) .and. aice_init(i,j,iblk) > puny) then
                ar                 = c1 / aice_init(i,j,iblk)
                fsens   (i,j,iblk) = fsens   (i,j,iblk) * ar
                flat    (i,j,iblk) = flat    (i,j,iblk) * ar
                fswabs  (i,j,iblk) = fswabs  (i,j,iblk) * ar
                flwout  (i,j,iblk) = flwout  (i,j,iblk) * ar
+
+               !if (i >= ilo .and. i <= ihi .and. j >= jlo .and. j <= jhi) then
+               !   if (this_block%i_glob(i) == 190 .and. this_block%j_glob(j) == 441) then
+               !   if (this_block%i_glob(i) == 286 .and. this_block%j_glob(j) == 68) then
+               !      write(*,*) '@ch fsurf,ai:', fsurf(i,j,iblk), aice_init(i,j,iblk)
+               !      write(*,*) '@ch fhocn,ai:', fhocn(i,j,iblk), aice_init(i,j,iblk)
+               !   endif
+               !endif
+
                fsurf   (i,j,iblk) = fsurf   (i,j,iblk) * ar
-               fcondtop(i,j,iblk) = fcondtop(i,j,iblk) * ar
+               !fcondtop(i,j,iblk) = fcondtop(i,j,iblk) * ar
                evap    (i,j,iblk) = evap    (i,j,iblk) * ar
                Tref    (i,j,iblk) = Tref    (i,j,iblk) * ar
                Qref    (i,j,iblk) = Qref    (i,j,iblk) * ar
@@ -832,21 +1021,13 @@
                fswthru_vdf (i,j,iblk) = fswthru_vdf (i,j,iblk) * ar
                fswthru_idr (i,j,iblk) = fswthru_idr (i,j,iblk) * ar
                fswthru_idf (i,j,iblk) = fswthru_idf (i,j,iblk) * ar
-               alvdr   (i,j,iblk) = alvdr   (i,j,iblk) * ar
-               alidr   (i,j,iblk) = alidr   (i,j,iblk) * ar
-               alvdf   (i,j,iblk) = alvdf   (i,j,iblk) * ar
-               alidf   (i,j,iblk) = alidf   (i,j,iblk) * ar
-               fswthru_uvrdr (i,j,iblk) = fswthru_uvrdr (i,j,iblk) * ar
-               fswthru_uvrdf (i,j,iblk) = fswthru_uvrdf (i,j,iblk) * ar
-               fswthru_pardr (i,j,iblk) = fswthru_pardr (i,j,iblk) * ar
-               fswthru_pardf (i,j,iblk) = fswthru_pardf (i,j,iblk) * ar
             else
                fsens   (i,j,iblk) = c0 
                flat    (i,j,iblk) = c0 
                fswabs  (i,j,iblk) = c0 
                flwout  (i,j,iblk) = -stefan_boltzmann *(Tf(i,j,iblk) + Tffresh)**4 
                fsurf   (i,j,iblk) = c0 
-               fcondtop(i,j,iblk) = c0 
+               !fcondtop(i,j,iblk) = c0
                evap    (i,j,iblk) = c0
                Tref    (i,j,iblk) = Tair    (i,j,iblk)
                Qref    (i,j,iblk) = Qa      (i,j,iblk) 
@@ -856,14 +1037,6 @@
                fswthru_vdf (i,j,iblk) = c0 
                fswthru_idr (i,j,iblk) = c0
                fswthru_idf (i,j,iblk) = c0
-               alvdr   (i,j,iblk) = c0 
-               alidr   (i,j,iblk) = c0 
-               alvdf   (i,j,iblk) = c0 
-               alidf   (i,j,iblk) = c0 
-               fswthru_uvrdr (i,j,iblk) = c0 
-               fswthru_uvrdf (i,j,iblk) = c0
-               fswthru_pardr (i,j,iblk) = c0
-               fswthru_pardf (i,j,iblk) = c0
             endif
 
          enddo
@@ -872,7 +1045,7 @@
 
          call ice_timer_stop(timer_couple,iblk)   ! atm/ocn coupling
 
-      end subroutine coupling_atm
+      end subroutine coupling_hist
 
       subroutine coupling_ocn (iblk)
 
@@ -932,6 +1105,12 @@
 
          call ice_timer_start(timer_couple,iblk)   ! atm/ocn coupling
 
+         this_block = get_block(blocks_ice(iblk),iblk)
+         ilo = this_block%ilo
+         ihi = this_block%ihi
+         jlo = this_block%jlo
+         jhi = this_block%jhi
+
          do j = 1, ny_block
          do i = 1, nx_block
 
@@ -947,6 +1126,13 @@
       !----------------------------------------------------------------
       ! Store grid box mean albedos and fluxes before scaling by aice
       !----------------------------------------------------------------
+            !if (i >= ilo .and. i <= ihi .and. j >= jlo .and. j <= jhi) then
+             !   if (this_block%i_glob(i) == 190 .and. this_block%j_glob(j) == 441) then
+            !   if (this_block%i_glob(i) == 286 .and. this_block%j_glob(j) == 68) then
+               !      write(*,*) '@ch fsurf,ai:', fsurf(i,j,iblk), aice_init(i,j,iblk)
+            !       write(*,*) '@co fhocn,ai:', fhocn(i,j,iblk), aice_init(i,j,iblk)
+            !   endif
+            !endif
 
             fresh_ai  (i,j,iblk) = fresh  (i,j,iblk) 
             fsalt_ai  (i,j,iblk) = fsalt  (i,j,iblk)
@@ -1011,9 +1197,142 @@
 
       end subroutine coupling_ocn
 
+      subroutine average_flux(ndts)
+
+      use ice_arrays_column, only: alvdfn, alidfn, alvdrn, alidrn, &
+          fswthrun_vdr, fswthrun_vdf, fswthrun_idr, fswthrun_idf, &
+          fswthrun_uvrdr, fswthrun_uvrdf, fswthrun_pardr, fswthrun_pardf, &
+          albicen, albsnon, albpndn, apeffn, snowfracn
+      use ice_blocks, only: nx_block, ny_block, get_block, block
+      use ice_domain, only: blocks_ice
+      use ice_calendar, only: dt, nstreams
+      use ice_domain_size, only: ncat
+      use ice_flux, only: alvdf, alidf, alvdr, alidr, albice, albsno, &
+          albpnd, albcnt, apeff_ai, fpond, fresh, l_mpond_fresh, &
+          alvdf_ai, alidf_ai, alvdr_ai, alidr_ai, fhocn_ai, &
+          fresh_ai, fsalt_ai, fsalt, fsurf, fcondtop, &
+          fswthru_ai, fhocn, fswthru, scale_factor, snowfrac, &
+          fswthru_vdr, fswthru_vdf, fswthru_idr, fswthru_idf, &
+          fswthru_uvrdr, fswthru_uvrdf, fswthru_pardr, fswthru_pardf, &
+          swvdr, swidr, swvdf, swidf, Tf, Tair, Qa, strairxT, strairyT, &
+          fsens, flat, fswabs, flwout, evap, Tref, Qref, &
+          send_i2x_per_cat, fswthrun_ai, fcondbot, fbot, &
+          fsurfn,  fcondtopn, fcondbotn, flatn, fsensn, &
+          scale_fluxes, frzmlt_init, frzmlt, Uref, wind
+      use ice_flux_bgc, only: faero_ocn, fiso_ocn, Qref_iso, fiso_evap, &
+          flux_bio, flux_bio_ai, &
+          fnit, fsil, famm, fdmsp, fdms, fhum, fdust, falgalN, &
+          fdoc, fdic, fdon, ffep, ffed, bgcflux_ice_to_ocn
+      use ice_grid, only: tmask, opmask
+      use ice_state, only: aicen, aice, aicen_init, aice_init
+      use ice_flux, only: flatn_f, fsurfn_f
+      use ice_step_mod, only: ocean_mixed_layer
+      use ice_timers, only: timer_couple, ice_timer_start, ice_timer_stop
+
+      integer (kind=int_kind), intent(in) :: &
+         ndts
+
+      ! local variables
+      real(kind=dbl_kind) :: &
+         ar
+
+         ar = c1 / real(ndts, kind=dbl_kind)
+
+
+         ! flux to atm
+         fsurf    = fsurf  * ar
+         fsens    = fsens  * ar
+         flat     = flat   * ar
+         fswabs   = fswabs * ar
+         flwout   = flwout * ar
+         evap     = evap   * ar
+
+
+         ! flux to ocn
+         fresh         =  fresh  * ar
+         fsalt         =  fsalt  * ar
+         fhocn         =  fhocn  * ar
+         fpond         =  fpond  * ar
+
+         fswthru       =  fswthru * ar
+         fswthru_vdr   =  fswthru_vdr * ar
+         fswthru_vdf   =  fswthru_vdf * ar
+         fswthru_idr   =  fswthru_idr * ar
+         fswthru_idf   =  fswthru_idf * ar
+
+         if (send_i2x_per_cat) then
+             fswthrun_ai = fswthrun_ai * ar
+         endif
+
+
+         ! flux to history
+         fcondbot    = fcondbot  * ar
+         fbot        = fbot      * ar
+         fsurfn      = fsurfn    * ar
+         fcondtopn   = fcondtopn * ar
+         fcondbotn   = fcondbotn * ar
+         flatn       = flatn     * ar
+         fsensn      = fsensn    * ar
+         fswthru_ai  = fswthru_ai * ar
+
+
+      end subroutine average_flux
+
+      subroutine reset_melted_ice()
+
+      use ice_blocks, only: nx_block, ny_block, get_block, block
+      use ice_domain, only: blocks_ice, nblocks
+      use ice_calendar, only: dt, nstreams
+      use ice_domain_size, only: ncat
+      use ice_grid, only: tmask, opmask
+      use ice_state, only: aice, aicen, aice_init, aicen_init, &
+          vicen, vicen_init, vsnon, vsnon_init, trcrn, Tsfcn_init
+      use ice_timers, only: timer_couple, ice_timer_start, ice_timer_stop
+
+
+      ! local variables
+      character(len=*), parameter :: subname = '(reset_melted_ice)'
+
+      ! local variables
+
+      integer (kind=int_kind) :: &
+         ilo,ihi,jlo,jhi, & ! beginning and end of physical domain
+         n           , & ! thickness category index
+         i,j         , & ! horizontal indices
+         k           , & ! tracer index
+         iblk            ! block index
+
+      type (block) :: &
+         this_block         ! block information for current block
+
+         do iblk = 1, nblocks
+         this_block = get_block(blocks_ice(iblk),iblk)
+         ilo = this_block%ilo
+         ihi = this_block%ihi
+         jlo = this_block%jlo
+         jhi = this_block%jhi
+
+         do j = jlo, jhi
+         do i = ilo, ihi
+            if (tmask(i,j,iblk) .or. opmask(i,j,iblk)) then
+                do n = 1, ncat
+                   if (aicen(i,j,n,iblk) == c0 .and. aicen_init(i,j,n,iblk) > c0) then
+                      aicen_init(i,j,n,iblk) = aicen(i,j,n,iblk)
+                      vicen_init(i,j,n,iblk) = vicen(i,j,n,iblk)
+                      vsnon_init(i,j,n,iblk) = vsnon(i,j,n,iblk)
+                   endif
+                enddo
+            endif
+         enddo
+         enddo
+         enddo
+
+
+      end subroutine reset_melted_ice
+
 !=======================================================================
 
-      subroutine ice_fast_physics
+      subroutine ice_fast_physics(state_saved)
 
       use ice_boundary, only: ice_HaloUpdate
       use ice_calendar, only: dt, dt_dyn, ndtd, diagfreq, write_restart, istep
@@ -1026,7 +1345,7 @@
       use ice_dyn_shared, only: kdyn, kridge
       use ice_flux, only: scale_factor, init_history_therm, &
           daidtt, daidtd, dvidtt, dvidtd, dagedtt, dagedtd
-      use ice_flux, only: init_flux_atm, init_flux_ocn
+      use ice_flux, only: init_flux_atm, init_flux_ocn, fcondtop
       use ice_history, only: accum_hist
       use ice_history_bgc, only: init_history_bgc
       use ice_restart, only: final_restart
@@ -1037,12 +1356,16 @@
           write_restart_snow
       use ice_restart_driver, only: dumpfile
       use ice_restoring, only: restore_ice, ice_HaloRestore
+      use ice_state, only: trcrn, Tsfcn_init
       use ice_step_mod, only: prep_radiation, step_therm1, step_therm2, &
           update_state, step_dyn_horiz, step_dyn_ridge, step_radiation, &
           biogeochemistry, step_prep, step_dyn_wave, step_snow
       use ice_timers, only: ice_timer_start, ice_timer_stop, &
           timer_diags, timer_column,  timer_step, timer_thermo, &
           timer_bound, timer_couple, timer_hist, timer_readwrite
+
+      logical (kind=log_kind), intent(in) :: &
+          state_saved
 
       integer (kind=int_kind) :: &
          iblk        , & ! block index
@@ -1087,8 +1410,13 @@
 
       !if (z_tracers) call get_atm_bgc                   ! biogeochemistry
 
-      call init_flux_atm  ! Initialize atmosphere fluxes sent to coupler
-      call init_flux_ocn  ! initialize ocean fluxes sent to coupler
+      if (.not. state_saved) then
+         call init_flux_atm  ! Initialize atmosphere fluxes sent to coupler
+      else
+         fcondtop(:,:,:) = c0
+      endif
+
+      if (.not. state_saved) call init_flux_ocn  ! initialize ocean fluxes sent to coupler
 
       call ice_timer_stop(timer_couple)    ! atm/ocn coupling
       !-----------------------------------------------------------------
@@ -1103,12 +1431,23 @@
       !-----------------------------------------------------------------
 
          call ice_timer_start(timer_diags)  ! diagnostics/history
-         call init_mass_diags   ! diagnostics per timestep
-         call init_history_therm
-         call init_history_bgc
+         if (.not. state_saved) call init_mass_diags   ! diagnostics per timestep
+         if (.not. state_saved) then
+            call init_history_therm
+         else
+            fcondtop(:,:,:) = c0
+         endif
+         if (.not. state_saved) call init_history_bgc
          call ice_timer_stop(timer_diags)   ! diagnostics/history
 
-         call step_prep
+         if (.not. state_saved) then
+            call step_prep
+         else
+            ! this only executes if heartbeat /= cice_dt
+            ! it is needed for each thermo callback
+            call reset_melted_ice
+            Tsfcn_init = trcrn(:,:,1,:,:)
+         endif
 
          call ice_timer_start(timer_column)  ! column physics
          call ice_timer_start(timer_thermo)  ! thermodynamics

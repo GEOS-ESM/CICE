@@ -278,6 +278,9 @@
          k, kk              ! indices for aerosols
 
       integer (kind=int_kind) :: &
+         ig, jg
+
+      integer (kind=int_kind) :: &
          ntrcr, nt_apnd, nt_hpnd, nt_ipnd, nt_alvl, nt_vlvl, nt_Tsfc, &
          nt_iage, nt_FY, nt_qice, nt_sice, nt_aero, nt_qsno, &
          nt_isosno, nt_isoice, nt_rsnw, nt_smice, nt_smliq
@@ -365,6 +368,9 @@
       do j = jlo, jhi
       do i = ilo, ihi
 
+         ig = this_block%i_glob(i)
+         jg = this_block%j_glob(j)
+
          if (snwgrain) then
             do n = 1, ncat
                do k = 1, nslyr
@@ -399,6 +405,14 @@
 
 #ifdef GEOSCOUPLED
          if (tmask(i,j,iblk) .or. opmask(i,j,iblk)) then
+          !if (my_task == 6 .and. i == 5 .and. j == 72 .and. iblk == 1) then
+          !if (ig == 130 .and. jg == 86) then
+          !if (ig == 132 .and. jg == 87) then
+          !   write(*,*) 'before thermo step1:'
+          !   write(*,*) 'aicen:', (aicen(i,j,n,iblk), n=1, ncat)
+          !   write(*,*) 'Tsfc:', (trcrn(i,j,nt_Tsfc,n,iblk), n=1, ncat)
+          !   write(*,*) 'fsurf_f:', (fsurfn_f(i,j,n,iblk), n=1, ncat)
+          !endif
 #else
          if (tmask(i,j,iblk)) then
 #endif
@@ -568,6 +582,18 @@
                       prescribed_ice=prescribed_ice,           &
                       my_tsk = my_task, my_i = i, my_j = j,    &
                       my_blk = iblk                            )
+
+          !if (my_task == 6 .and. i == 5 .and. j == 72 .and. iblk == 1) then
+          !if (ig == 130 .and. jg == 86) then
+          !if (ig == 132 .and. jg == 87) then
+          !   write(*,*) 'after thermo step1:'
+          !   write(*,*) 'aicen:', (aicen(i,j,n,iblk), n=1, ncat)
+          !   write(*,*) 'Tsfc:', (trcrn(i,j,nt_Tsfc,n,iblk), n=1, ncat)
+          !   write(*,*) 'fswthru_pardr', fswthru_pardr(i,j,iblk)
+          !   write(*,*) 'fswthru_pardf', fswthru_pardf(i,j,iblk)
+          !   write(*,*) 'fswthru_uvrdr', fswthru_uvrdr(i,j,iblk)
+          !   write(*,*) 'fswthru_uvrdf', fswthru_uvrdf(i,j,iblk)
+          !endif
 #else
                       prescribed_ice=prescribed_ice            ) 
 #endif
@@ -674,9 +700,14 @@
       integer (kind=int_kind) :: &
          ilo,ihi,jlo,jhi, & ! beginning and end of physical domain
          i, j               ! horizontal indices
+      integer (kind=int_kind) :: &
+         ig, jg, n
 
       integer (kind=int_kind) :: &
          ntrcr, nbtrcr, nltrcr
+
+      real (kind=dbl_kind) :: &
+         puny
 
       logical (kind=log_kind) :: &
          tr_fsd,          & ! floe size distribution tracers
@@ -687,6 +718,7 @@
 
       character(len=*), parameter :: subname = '(step_therm2)'
 
+      call icepack_query_parameters(puny_out=puny)
       call icepack_query_parameters(z_tracers_out=z_tracers)
       call icepack_query_tracer_sizes(ntrcr_out=ntrcr, nbtrcr_out=nbtrcr)
       call icepack_query_tracer_flags(tr_fsd_out=tr_fsd)
@@ -709,6 +741,9 @@
 
       do j = jlo, jhi
       do i = ilo, ihi
+         ig = this_block%i_glob(i)
+         jg = this_block%j_glob(j)
+
 
 #ifdef GEOSCOUPLED
          if (tmask(i,j,iblk) .or. opmask(i,j,iblk)) then
@@ -719,6 +754,20 @@
          ! significant wave height for FSD
          if (tr_fsd) &
          wave_sig_ht(i,j,iblk) = c4*SQRT(SUM(wave_spectrum(i,j,:,iblk)*dwavefreq(:)))
+
+         !if (ig == 171 .and. jg == 390) then
+         !    write(*,*) 'before step_therm2'
+         !    do n = 1, ncat
+         !      if(aicen(i,j,n,iblk) > puny) then
+         !        write(*,*) n, aicen(i,j,n,iblk), vicen(i,j,n,iblk)
+         !        write(*,*) n, vicen(i,j,n,iblk)/aicen(i,j,n,iblk)
+         !      endif
+         !      if(aicen_init(i,j,n,iblk) > puny) then
+         !        write(*,*) n, aicen_init(i,j,n,iblk), vicen_init(i,j,n,iblk)
+         !        write(*,*) n, vicen_init(i,j,n,iblk)/aicen_init(i,j,n,iblk)
+         !      endif
+         !    enddo
+         !endif
 
          call icepack_step_therm2(dt=dt, ncat=ncat, &
                       nltrcr=nltrcr, nilyr=nilyr, nslyr=nslyr, nblyr=nblyr, &
@@ -774,6 +823,24 @@
                       d_afsd_weld= d_afsd_weld(i,j,:,iblk),&
                       floe_rad_c = floe_rad_c(:),          &
                       floe_binwidth = floe_binwidth(:))
+
+         !if (ig == 171 .and. jg == 390) then
+         !    write(*,*) 'after step_therm2'
+         !    do n = 1, ncat
+         !      if(aicen(i,j,n,iblk) > puny) then
+         !        write(*,*) n, aicen(i,j,n,iblk), vicen(i,j,n,iblk)
+         !        write(*,*) n, vicen(i,j,n,iblk)/aicen(i,j,n,iblk)
+         !      endif
+         !    enddo
+         !endif
+
+          !call icepack_warnings_flush(nu_diag)
+          ! if (icepack_warnings_aborted()) then
+          !     write(*,*), 'global i,j', ig, jg
+          !     call abort_ice(error_message=subname, &
+          !        file=__FILE__, line=__LINE__)
+          ! endif
+
          endif ! tmask
 
       enddo                     ! i
@@ -819,6 +886,12 @@
          ntrcr, & !
          nt_iage  !
 
+      integer (kind=int_kind) :: &
+         ilo,ihi,jlo,jhi, & ! beginning and end of physical domain
+         ig, jg
+      type (block) :: &
+         this_block         ! block information for current block
+
       logical (kind=log_kind) :: &
          tr_iage  !
 
@@ -844,6 +917,13 @@
 
       !$OMP PARALLEL DO PRIVATE(iblk,i,j) SCHEDULE(runtime)
       do iblk = 1, nblocks
+
+         this_block = get_block(blocks_ice(iblk),iblk)
+         ilo = this_block%ilo
+         ihi = this_block%ihi
+         jlo = this_block%jlo
+         jhi = this_block%jhi
+
          do j = 1, ny_block
          do i = 1, nx_block
 
@@ -870,6 +950,17 @@
                                    Tf            = Tf(i,j,iblk))
 
             if (present(offset)) then
+
+               !if (i >= ilo .and. i <= ihi .and. j >= jlo .and. j <= jhi) then
+               !  ig = this_block%i_glob(i)
+               !  jg = this_block%j_glob(j)
+               !  if (ig == 384 .and. jg == 25) then
+               !     write(*,*) 'in update_state'
+               !     write(*,*) 'dt: ', dt
+               !     write(*,*) 'aice, daidt', aice(i,j,iblk), daidt(i,j,iblk)
+               !     write(*,*) 'daidt after update', (aice(i,j,iblk) - daidt(i,j,iblk))/dt
+               !  endif
+               !endif
 
             !-----------------------------------------------------------------
             ! Compute thermodynamic area and volume tendencies.

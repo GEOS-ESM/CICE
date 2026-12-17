@@ -28,7 +28,9 @@ module ice_import_export
   use ice_flux           , only : sss, Tf, wind, fsw
   use ice_state          , only : vice, vsno, aice, aicen, trcr, trcrn
   use ice_state          , only : Tsfcn_init, aice_init, uvel, vvel
+  use ice_state          , only : aicen_init
   use ice_grid           , only : tlon, tlat, tarea, tmask, umask, anglet, frocean, hm
+  use ice_grid           , only : opmask
   use ice_grid           , only : dxu, dyu, dxE, dyE, dxN, dyN, nmask, emask 
   use ice_grid           , only : grid_type, grid_ice
   use ice_boundary       , only : ice_HaloUpdate
@@ -46,6 +48,7 @@ module ice_import_export
 
   public  :: ice_import_thermo1
   public  :: ice_export_thermo1
+  public  :: ice_check_melt
   public  :: ice_import_grid
   !public  :: ice_import_thermo2
   !public  :: ice_export_thermo2
@@ -566,6 +569,58 @@ contains
     !deallocate(afldu)
 
   end subroutine ice_export_thermo1
+
+  subroutine ice_check_melt( exportState, rc )
+
+
+    ! input/output variables
+    type(ESMF_State), intent(inout) :: exportState
+    integer         , intent(out)   :: rc
+
+    ! local variables
+    type(block)             :: this_block                           ! block information for current block
+    integer                 :: i, j, iblk, n                        ! incides
+    integer                 :: n2                                   ! thickness category index
+    integer                 :: ilo, ihi, jlo, jhi                   ! beginning and end of physical domain
+    real (kind=dbl_kind),allocatable :: afldu(:,:,:,:)
+    character(len=*),parameter :: subname = 'ice_check_melt'
+    !-----------------------------------------------------
+
+    rc = ESMF_SUCCESS
+    if (io_dbug > 5) call ESMF_LogWrite(subname//' called', ESMF_LOGMSG_INFO)
+
+
+    !---------------------------------
+    ! Create the export state
+    !---------------------------------
+    allocate(afldu(nx_block,ny_block,ncat,nblocks))
+    afldu = c0
+
+    do iblk = 1, nblocks
+       this_block = get_block(blocks_ice(iblk),iblk)
+       ilo = this_block%ilo
+       ihi = this_block%ihi
+       jlo = this_block%jlo
+       jhi = this_block%jhi
+       do j = jlo, jhi
+          do i = ilo, ihi
+             if (tmask(i,j,iblk) .or. opmask(i,j,iblk)) then
+                do n = 1, ncat
+                   if (aicen(i,j,n,iblk) == c0 .and. aicen_init(i,j,n,iblk) > c0) then
+                      afldu(i,j,n,iblk) = c1
+                   endif
+                enddo
+            endif
+          enddo
+       enddo
+    enddo
+
+    call state_setexport(exportState, 'MELTED', input=afldu, rc=rc)
+    if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+    deallocate(afldu)
+
+  end subroutine ice_check_melt
 
   subroutine ice_export_radiation( exportState, rc )
 
